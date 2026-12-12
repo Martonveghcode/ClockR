@@ -785,6 +785,7 @@ fn poll(con: &mut Connection, browser: &mut Option<opera::Probe>) -> Result<()> 
             .as_ref()
             .map_or(WebsiteActivity::Unobserved, opera::Probe::sample)
     } else {
+        *browser = None;
         WebsiteActivity::Unobserved
     };
     reconcile(

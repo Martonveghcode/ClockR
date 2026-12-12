@@ -77,10 +77,13 @@ pub(crate) fn request(
 
     if path == "/api/voice/retry" {
         let id = payload["id"].as_i64().context("Invalid voice recording")?;
-        con.execute(
+        let updated = con.execute(
             "UPDATE voice_jobs SET error=NULL WHERE id=? AND audio IS NOT NULL",
             [id],
         )?;
+        if updated != 0 {
+            microphone.wake_transcription();
+        }
         return Ok(json!({"ok":true}));
     }
     let timer = if payload["timer"].is_null() {
@@ -101,7 +104,7 @@ pub(crate) fn request(
     let auto_record = auto_record(con)?;
     let mut setup_message = None;
     let action = match path {
-        "/api/voice/prepare" => Some(Action::Prepare),
+        "/api/voice/prepare" => None,
         "/api/voice/open" | "/api/voice/auto-record" if auto_record => {
             validate_draft(con, &scope)?;
             let has_draft = con.query_row(
@@ -110,7 +113,7 @@ pub(crate) fn request(
                 |row| row.get::<_, bool>(0),
             )?;
             if has_draft {
-                Some(Action::Prepare)
+                None
             } else {
                 match worker::model_path(&provider(con)?.model_path) {
                     Ok(_) => Some(Action::Start { automatic: true }),
@@ -121,7 +124,7 @@ pub(crate) fn request(
                 }
             }
         }
-        "/api/voice/open" => Some(Action::Prepare),
+        "/api/voice/open" => None,
         "/api/voice/auto-record" => Some(Action::Stop),
         "/api/voice/alive" => Some(Action::KeepAlive),
         "/api/voice/start" => {

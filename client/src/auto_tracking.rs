@@ -160,7 +160,14 @@ pub(super) fn delete_group() {
 pub(super) fn watch() {
     spawn_local(async {
         loop {
-            gloo_timers::future::TimeoutFuture::new(1000).await;
+            let delay = UI.with_borrow(|u| {
+                if u.state.auto_tracking_groups.is_empty() {
+                    10_000
+                } else {
+                    3_000
+                }
+            });
+            gloo_timers::future::TimeoutFuture::new(delay).await;
             if let Ok(active) = api("/api/auto-tracking/active", "GET", None).await {
                 if active != json!(UI.with_borrow(|u| u.state.active_auto_entry)) {
                     let _ = refresh().await;

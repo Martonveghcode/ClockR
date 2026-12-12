@@ -24,6 +24,8 @@ const OLDER_ENTRIES_PER_LOAD: u32 = 20;
 struct Ui {
     state: State,
     running: Option<Entry>,
+    week_completed_seconds: i64,
+    week_includes_running: bool,
     older_entries: u32,
     has_older_entries: bool,
     tracker_revision: u64,
@@ -412,7 +414,7 @@ fn render_selectors(s: &State) {
         false,
     );
 }
-fn update_timer() {
+fn update_timer_controls() {
     UI.with_borrow(|u| {
         let running = u.running.as_ref();
         let pending = running.is_some_and(|entry| entry.pending_stop_utc.is_some());
@@ -430,40 +432,56 @@ fn update_timer() {
         class(&el("auto-timer-indicator"), "hidden", !automatic);
         let _ = b.set_attribute("aria-label", label);
         let _ = b.set_attribute("title", label);
-        text(
-            "timer-display",
-            &running
-                .map(|e| hms(seconds(e)))
-                .unwrap_or_else(|| "00:00:00".into()),
-        );
         el("timer-description")
             .unchecked_ref::<HtmlInputElement>()
             .set_disabled(pending || automatic);
         el("timer-project")
             .unchecked_ref::<HtmlSelectElement>()
             .set_disabled(pending || automatic);
-        let now = Date::new_0();
-        // Calendar arithmetic preserves local midnight across DST and month boundaries.
-        let monday = Date::new_with_year_month_day(
-            now.get_full_year(),
-            now.get_month() as i32,
-            now.get_date() as i32 - ((now.get_day() + 6) % 7) as i32,
-        );
-        text(
-            "week-total",
-            &hms(u
-                .state
-                .entries
-                .iter()
-                .take_while(|entry| date(&entry.start_utc).get_time() >= monday.get_time())
-                .map(seconds)
-                .sum()),
-        );
-        if let Some(e) = running {
+    });
+}
+
+fn update_week_total() {
+    let now = Date::new_0();
+    // Calendar arithmetic preserves local midnight across DST and month boundaries.
+    let monday = Date::new_with_year_month_day(
+        now.get_full_year(),
+        now.get_month() as i32,
+        now.get_date() as i32 - ((now.get_day() + 6) % 7) as i32,
+    );
+    let monday = monday.get_time();
+    UI.with_borrow_mut(|u| {
+        u.week_completed_seconds = 0;
+        u.week_includes_running = false;
+        for entry in u
+            .state
+            .entries
+            .iter()
+            .take_while(|entry| date(&entry.start_utc).get_time() >= monday)
+        {
+            if entry.end_utc.is_some() {
+                u.week_completed_seconds += seconds(entry);
+            } else {
+                u.week_includes_running = true;
+            }
+        }
+    });
+}
+
+fn update_elapsed_timer() {
+    UI.with_borrow(|u| {
+        let elapsed = u.running.as_ref().map_or(0, seconds);
+        let display = hms(elapsed);
+        text("timer-display", &display);
+        if u.running.is_some() {
             each("[data-running-id]", |node| {
-                node.set_text_content(Some(&hms(seconds(e))))
+                node.set_text_content(Some(&display))
             });
         }
+        text(
+            "week-total",
+            &hms(u.week_completed_seconds + if u.week_includes_running { elapsed } else { 0 }),
+        );
     });
 }
 fn render_entries(s: &State, has_older: bool) {
@@ -722,7 +740,9 @@ fn render() {
         render_projects(&u.state);
         auto_tracking::render(&u.state);
     });
-    update_timer();
+    update_timer_controls();
+    update_week_total();
+    update_elapsed_timer();
     voice::render();
 }
 
@@ -1168,6 +1188,7 @@ fn open_finish_timer() {
                 "Create a project on the Projects page first."
             },
         );
+        show_finish_delete_confirmation(false);
         dialog("finish-dialog", true);
     });
     if el("finish-dialog")
@@ -1178,13 +1199,37 @@ fn open_finish_timer() {
     }
 }
 
+fn show_finish_delete_confirmation(show: bool) {
+    class(&el("finish-form"), "hidden", show);
+    class(&el("finish-delete-form"), "hidden", !show);
+    let dialog = el("finish-dialog");
+    let title = if show {
+        "finish-delete-title"
+    } else {
+        "finish-dialog-title"
+    };
+    let _ = dialog.set_attribute("aria-labelledby", title);
+    if dialog.unchecked_ref::<HtmlDialogElement>().open() {
+        let button = if show {
+            "finish-delete-cancel"
+        } else {
+            "finish-delete"
+        };
+        let _ = el(button).unchecked_ref::<HtmlElement>().focus();
+    }
+}
+
 fn close_finish_form() {
     if !el("finish-save")
         .unchecked_ref::<HtmlButtonElement>()
         .disabled()
     {
-        voice::leave(voice::Form::Finish);
-        dialog("finish-dialog", false);
+        if el("finish-form").class_list().contains("hidden") {
+            show_finish_delete_confirmation(false);
+        } else {
+            voice::leave(voice::Form::Finish);
+            dialog("finish-dialog", false);
+        }
     }
 }
 
@@ -1259,6 +1304,39 @@ fn submit_finished_timer() {
     });
 }
 
+fn delete_finished_timer() {
+    let Some(id) = UI.with_borrow(|u| u.finish) else {
+        return;
+    };
+    if el("finish-save")
+        .unchecked_ref::<HtmlButtonElement>()
+        .disabled()
+    {
+        return;
+    }
+    text("finish-delete-error", "");
+    voice::set_saving(voice::Form::Finish, true);
+    task(async move {
+        let result = async {
+            voice::discard_finish().await?;
+            api(&format!("/api/entries/{id}"), "DELETE", Some(json!({}))).await
+        }
+        .await;
+        voice::set_saving(voice::Form::Finish, false);
+        if let Err(error) = result {
+            text("finish-delete-error", &error);
+            let _ = el("finish-delete-confirm")
+                .unchecked_ref::<HtmlElement>()
+                .focus();
+            return Ok(());
+        }
+        dialog("finish-dialog", false);
+        refresh().await?;
+        toast("Time entry deleted");
+        Ok(())
+    });
+}
+
 fn click(event: Event) {
     let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else {
         return;
@@ -1285,6 +1363,10 @@ fn click(event: Event) {
     let id = button.id();
     match id.as_str() {
         "timer-button" => timer_clicked(),
+        "finish-delete" => {
+            text("finish-delete-error", "");
+            show_finish_delete_confirmation(true);
+        }
         "load-older-entries" => task(load_older_entries()),
         "entry-mic" => voice::toggle(voice::Form::Entry),
         "finish-mic" => voice::toggle(voice::Form::Finish),
@@ -1400,6 +1482,11 @@ fn submit(event: Event) {
     if id == "finish-form" {
         event.prevent_default();
         submit_finished_timer();
+        return;
+    }
+    if id == "finish-delete-form" {
+        event.prevent_default();
+        delete_finished_timer();
         return;
     }
     if id == "entry-form" {
@@ -1662,8 +1749,19 @@ pub fn start() {
         }
         Ok(())
     });
-    gloo_timers::callback::Interval::new(1000, update_timer).forget();
+    gloo_timers::callback::Interval::new(1000, || {
+        if UI.with_borrow(|u| {
+            u.running
+                .as_ref()
+                .is_some_and(|entry| entry.pending_stop_utc.is_none())
+        }) {
+            update_elapsed_timer();
+        }
+    })
+    .forget();
     gloo_timers::callback::Interval::new(60000, || {
+        update_week_total();
+        update_elapsed_timer();
         UI.with_borrow(|u| {
             if u.page == "reports"
                 && !el("export-button")

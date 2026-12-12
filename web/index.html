@@ -158,8 +158,19 @@
       </label>
       <p class="form-error" id="finish-error" role="alert"></p>
       <div class="dialog-actions">
+        <button type="button" class="danger" id="finish-delete">Delete</button>
         <button type="button" class="secondary close-dialog">Later</button>
         <button id="finish-save" type="submit" class="primary">Save time</button>
+      </div>
+    </form>
+    <form method="dialog" id="finish-delete-form" class="hidden">
+      <div class="dialog-head">
+        <h2 id="finish-delete-title">Delete this time entry?</h2>
+      </div>
+      <p class="form-error" id="finish-delete-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="submit" class="danger" id="finish-delete-confirm">Delete</button>
+        <button type="button" class="secondary close-dialog" id="finish-delete-cancel">Cancel</button>
       </div>
     </form>
   </dialog>

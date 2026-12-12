@@ -80,16 +80,10 @@ fn run() -> Result<()> {
     } else {
         None
     };
+    #[cfg(windows)]
     if !args.web_only && !args.no_browser {
-        #[cfg(windows)]
-        match clockify_local::desktop::run(
-            format!("http://127.0.0.1:{}", args.port),
-            db.clone(),
-            source.clone(),
-        ) {
-            Ok(()) => return Ok(()),
-            Err(error) => eprintln!("Desktop window unavailable; opening the browser: {error:#}"),
-        }
+        return clockify_local::desktop::run(format!("http://127.0.0.1:{}", args.port), db, source)
+            .context("Could not open the ClockR desktop window");
     }
     let server = clockify_local::server::start(args.port, &db, None, source)?;
     let url = format!("http://127.0.0.1:{}", server.port);

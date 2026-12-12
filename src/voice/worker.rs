@@ -10,24 +10,28 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc,
     },
     thread,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
-pub(crate) fn start(db: PathBuf, stop: Arc<AtomicBool>) -> io::Result<thread::JoinHandle<()>> {
+pub(crate) fn start(
+    db: PathBuf,
+    stop: Arc<AtomicBool>,
+    events: mpsc::Receiver<()>,
+) -> io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("voice-transcription".into())
         .spawn(move || {
-            if let Err(error) = run(&db, &stop) {
+            if let Err(error) = run(&db, &stop, &events) {
                 eprintln!("Voice transcription worker stopped: {error:#}");
             }
         })
 }
 
-fn run(db: &Path, stop: &AtomicBool) -> Result<()> {
+fn run(db: &Path, stop: &AtomicBool, events: &mpsc::Receiver<()>) -> Result<()> {
     let mut lock_path = db.as_os_str().to_owned();
     lock_path.push(".voice.lock");
     let Some(_lock) = desktop::file_lock(Path::new(&lock_path))? else {
@@ -40,7 +44,11 @@ fn run(db: &Path, stop: &AtomicBool) -> Result<()> {
             Ok(false) => {}
             Err(error) => eprintln!("Voice queue error: {error:#}"),
         }
-        thread::sleep(Duration::from_millis(350));
+        // A separate server using the same database cannot send this process a wakeup.
+        if events.recv_timeout(Duration::from_secs(30)) == Err(mpsc::RecvTimeoutError::Disconnected)
+        {
+            break;
+        }
     }
     Ok(())
 }

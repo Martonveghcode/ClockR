@@ -33,6 +33,8 @@ pub struct RunningServer {
     #[cfg(windows)]
     voice_worker: Option<thread::JoinHandle<()>>,
     #[cfg(windows)]
+    voice_wake: std::sync::mpsc::SyncSender<()>,
+    #[cfg(windows)]
     microphone: Option<Arc<voice::microphone::Microphone>>,
 }
 
@@ -48,6 +50,8 @@ impl RunningServer {
 impl Drop for RunningServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        #[cfg(windows)]
+        let _ = self.voice_wake.try_send(());
         self.listener.unblock();
         if let Some(w) = self.worker.take() {
             let _ = w.join();
@@ -109,11 +113,17 @@ pub fn start(
     let tracking = auto_tracking::Worker::start(db)?;
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
-    let microphone = Arc::new(voice::microphone::Microphone::open(db)?);
+    let (voice_wake, voice_events) = std::sync::mpsc::sync_channel(1);
+    #[cfg(windows)]
+    let microphone = Arc::new(voice::microphone::Microphone::open(db, voice_wake.clone())?);
     #[cfg(windows)]
     let request_microphone = microphone.clone();
     #[cfg(windows)]
-    let voice_worker = Some(voice::worker::start(db.to_owned(), stop.clone())?);
+    let voice_worker = Some(voice::worker::start(
+        db.to_owned(),
+        stop.clone(),
+        voice_events,
+    )?);
     let stopping = stop.clone();
     let worker = thread::spawn(move || {
         while !stopping.load(Ordering::Relaxed) {
@@ -286,6 +296,8 @@ pub fn start(
         tracking,
         #[cfg(windows)]
         voice_worker,
+        #[cfg(windows)]
+        voice_wake,
         #[cfg(windows)]
         microphone: Some(microphone),
     })

@@ -320,7 +320,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "clockify-client"
-version = "4.0.1"
+version = "4.0.2"
 dependencies = [
  "clockify-model",
  "gloo-net",
@@ -334,14 +334,14 @@ dependencies = [
 
 [[package]]
 name = "clockify-model"
-version = "4.0.1"
+version = "4.0.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ClockR"
-version = "4.0.1"
+version = "4.0.2"
 dependencies = [
  "anyhow",
  "chrono",

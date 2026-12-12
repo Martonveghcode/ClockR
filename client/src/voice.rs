@@ -5,7 +5,7 @@ use super::{
 use clockify_model::{VoiceJob, VoiceStatus};
 use gloo_timers::future::TimeoutFuture;
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Copy)]
 pub(super) enum Form {
@@ -24,6 +24,7 @@ struct Capture {
 
 thread_local! {
     static CAPTURE: RefCell<[Capture; 2]> = RefCell::default();
+    static WATCHING_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Form {
@@ -144,10 +145,16 @@ fn render_form(form: Form) {
 pub(super) fn render() {
     render_form(Form::Entry);
     render_form(Form::Finish);
+    watch_pending();
 }
 
 pub(super) fn set_saving(form: Form, saving: bool) {
     disabled(&form.id("save"), saving);
+    if matches!(form, Form::Finish) {
+        disabled("finish-delete", saving);
+        disabled("finish-delete-confirm", saving);
+        disabled("finish-delete-cancel", saving);
+    }
     render_form(form);
 }
 
@@ -178,6 +185,7 @@ fn update(form: Form, data: &Value) -> Result<Option<i64>, String> {
         }
     });
     render_form(form);
+    watch_pending();
     Ok(id)
 }
 
@@ -279,6 +287,20 @@ pub(super) async fn cancel_entry() -> Result<(), String> {
     Ok(())
 }
 
+pub(super) async fn discard_finish() -> Result<(), String> {
+    let form = Form::Finish;
+    if wait_for_capture(form).await {
+        let data = api(
+            "/api/voice/discard",
+            "POST",
+            Some(json!({"timer": form.timer()})),
+        )
+        .await?;
+        update(form, &data)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn clip_for_save(form: Form) -> Result<Option<i64>, String> {
     if !wait_for_capture(form).await {
         return Ok(None);
@@ -367,7 +389,9 @@ async fn keep_alive(form: Form) -> Result<(), String> {
 pub(super) fn retry(id: i64) {
     task(async move {
         api("/api/voice/retry", "POST", Some(json!({"id": id}))).await?;
-        poll().await
+        poll().await?;
+        watch_pending();
+        Ok(())
     });
 }
 
@@ -396,12 +420,40 @@ async fn poll() -> Result<(), String> {
     Ok(())
 }
 
+fn has_pending_jobs() -> bool {
+    UI.with_borrow(|u| {
+        u.state
+            .voice_jobs
+            .iter()
+            .any(|job| job.status == VoiceStatus::Pending)
+    })
+}
+
+fn watch_pending() {
+    if has_pending_jobs() && !WATCHING_PENDING.replace(true) {
+        spawn_local(async {
+            while has_pending_jobs() {
+                TimeoutFuture::new(850).await;
+                if has_pending_jobs() {
+                    let _ = poll().await;
+                }
+            }
+            WATCHING_PENDING.set(false);
+        });
+    }
+}
+
 pub(super) fn watch() {
     if UI.with_borrow(|u| u.state.voice_supported) {
+        watch_pending();
         spawn_local(async {
             loop {
-                TimeoutFuture::new(850).await;
-                let _ = poll().await;
+                TimeoutFuture::new(10_000).await;
+                // Discover jobs queued by another window or a recording lease expiring.
+                if !WATCHING_PENDING.get() {
+                    let _ = poll().await;
+                    watch_pending();
+                }
             }
         });
         spawn_local(async {

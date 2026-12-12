@@ -18,7 +18,6 @@ const AUTO_LEASE: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
-    Prepare,
     Start { automatic: bool },
     Stop,
     KeepAlive,
@@ -27,6 +26,7 @@ pub(crate) enum Action {
 
 pub(crate) struct Microphone {
     commands: mpsc::Sender<Request>,
+    voice_wake: mpsc::SyncSender<()>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -43,9 +43,10 @@ struct Recording {
 }
 
 impl Microphone {
-    pub(crate) fn open(db: &Path) -> Result<Self> {
+    pub(crate) fn open(db: &Path, voice_wake: mpsc::SyncSender<()>) -> Result<Self> {
         let mut con = database::open(db)?;
         let (commands, requests) = mpsc::channel::<Request>();
+        let recording_wake = voice_wake.clone();
         let thread = thread::Builder::new()
             .name("voice-microphone".into())
             .spawn(move || {
@@ -62,7 +63,13 @@ impl Microphone {
                     };
                     match request {
                         Ok(request) => {
-                            let result = handle(&mut con, &mut recorder, &mut recording, &request);
+                            let result = handle(
+                                &mut con,
+                                &mut recorder,
+                                &mut recording,
+                                &request,
+                                &recording_wake,
+                            );
                             if let Some(reply) = request.reply {
                                 let _ = reply.send(result);
                             } else if let Err(error) = result {
@@ -71,9 +78,11 @@ impl Microphone {
                         }
                         Err(reason) => {
                             if let (Some(active), Some(recorder)) =
-                                (recording.take(), recorder.as_mut())
+                                (recording.take(), recorder.take())
                             {
-                                if let Err(error) = save_clip(&mut con, recorder, &active) {
+                                if let Err(error) =
+                                    save_clip(&mut con, recorder, &active, &recording_wake)
+                                {
                                     eprintln!("Could not save voice draft: {error:#}");
                                 }
                             }
@@ -86,8 +95,13 @@ impl Microphone {
             })?;
         Ok(Self {
             commands,
+            voice_wake,
             thread: Some(thread),
         })
+    }
+
+    pub(crate) fn wake_transcription(&self) {
+        let _ = self.voice_wake.try_send(());
     }
 
     pub(crate) fn call(&self, action: Action, scope: &str) -> Result<Option<bool>> {
@@ -124,6 +138,7 @@ fn handle(
     recorder: &mut Option<Recorder>,
     recording: &mut Option<Recording>,
     request: &Request,
+    voice_wake: &mpsc::SyncSender<()>,
 ) -> Result<Option<bool>> {
     let scope = request.scope.as_deref();
     let idle = recording.is_none();
@@ -131,21 +146,12 @@ fn handle(
         .as_mut()
         .filter(|active| scope.is_none_or(|scope| active.scope == scope));
     match request.action {
-        Action::Prepare if idle => {
-            // Open the Windows default input while the form appears. WASAPI stays paused.
-            *recorder = Some(Recorder::open()?);
-        }
         Action::Start { automatic } if same.is_none() => {
             if !idle {
                 bail!("Finish the other voice recording first");
             }
-            if recorder.is_none() {
-                *recorder = Some(Recorder::open()?);
-            }
-            if let Err(error) = recorder.as_mut().unwrap().start() {
-                *recorder = None;
-                return Err(error);
-            }
+            let mut input = Recorder::open()?;
+            input.start()?;
             let duration = if automatic {
                 AUTO_LEASE
             } else {
@@ -156,6 +162,7 @@ fn handle(
                 until: Instant::now() + duration,
                 automatic,
             });
+            *recorder = Some(input);
             return Ok(Some(automatic));
         }
         Action::KeepAlive => {
@@ -166,7 +173,7 @@ fn handle(
         }
         Action::Stop if same.is_some() => {
             let active = recording.take().unwrap();
-            save_clip(con, recorder.as_mut().unwrap(), &active)?;
+            save_clip(con, recorder.take().unwrap(), &active, voice_wake)?;
         }
         Action::Discard => {
             if same.is_some() {
@@ -181,10 +188,16 @@ fn handle(
     Ok(None)
 }
 
-fn save_clip(con: &mut Connection, recorder: &mut Recorder, active: &Recording) -> Result<()> {
+fn save_clip(
+    con: &mut Connection,
+    mut recorder: Recorder,
+    active: &Recording,
+    voice_wake: &mpsc::SyncSender<()>,
+) -> Result<()> {
     let Some(audio) = recorder.stop(active.automatic)? else {
         return Ok(());
     };
+    drop(recorder);
     let scope = &active.scope;
     let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     super::validate_draft(&tx, scope)?;
@@ -195,6 +208,7 @@ fn save_clip(con: &mut Connection, recorder: &mut Recorder, active: &Recording) 
         params![scope, audio],
     )?;
     tx.commit()?;
+    let _ = voice_wake.try_send(());
     Ok(())
 }
 
