@@ -230,7 +230,7 @@ mod windows {
             let window = WindowBuilder::new()
                 .with_title("Add time manually")
                 .with_owner_window(owner.hwnd())
-                .with_inner_size(LogicalSize::new(460, 340))
+                .with_inner_size(LogicalSize::new(460, 395))
                 .with_position(PhysicalPosition::new(parent.x, parent.y))
                 .with_resizable(false)
                 .with_minimizable(false)

@@ -808,6 +808,7 @@ fn open_entry(entry: Option<Entry>) {
             })
             .unwrap_or_else(|| local_input(&now)),
     );
+    set_val("entry-duration", "");
     el("entry-end")
         .unchecked_ref::<HtmlInputElement>()
         .set_required(entry.as_ref().is_none_or(|e| e.end_utc.is_some()));
@@ -817,6 +818,22 @@ fn open_entry(entry: Option<Entry>) {
     dialog("entry-dialog", true);
     keep_entry_dialog_on_screen();
     voice::prepare(voice::Form::Entry);
+}
+
+fn start_from_duration(minutes: &str, end: &Date) -> Option<Date> {
+    let minutes = minutes.parse::<f64>().ok()?;
+    if minutes < 1.0 || minutes.fract() != 0.0 {
+        return None;
+    }
+    let start = Date::new(&JsValue::from_f64(end.get_time() - minutes * 60_000.0));
+    (1..=9999).contains(&start.get_full_year()).then_some(start)
+}
+
+fn update_entry_start() {
+    let end = date(&val("entry-end"));
+    if let Some(start) = start_from_duration(&val("entry-duration"), &end) {
+        set_val("entry-start", &local_input(&start));
+    }
 }
 
 async fn close_manual_entry_window() -> Result<(), String> {
@@ -850,9 +867,16 @@ fn cancel_entry_form() {
 
 async fn save_entry_form() -> Result<(), String> {
     let editing = UI.with_borrow(|u| u.entry);
-    let start = date(&val("entry-start"));
     let end_value = val("entry-end");
     let end = (!end_value.is_empty()).then(|| date(&end_value));
+    let minutes = val("entry-duration");
+    let start = if minutes.is_empty() {
+        date(&val("entry-start"))
+    } else {
+        end.as_ref()
+            .and_then(|end| start_from_duration(&minutes, end))
+            .ok_or("Enter a valid duration and end time")?
+    };
     if start.get_time().is_nan()
         || (editing.is_none() && end.is_none())
         || end
@@ -1655,6 +1679,12 @@ fn pointer(event: Event) {
 pub fn start() {
     listen(doc().as_ref(), "click", click);
     listen(doc().as_ref(), "submit", submit);
+    for id in ["entry-duration", "entry-end"] {
+        listen(el(id).as_ref(), "input", |_| update_entry_start());
+    }
+    listen(el("entry-start").as_ref(), "input", |_| {
+        set_val("entry-duration", "");
+    });
     voice::bind();
     listen(el("entry-dialog").as_ref(), "cancel", |event| {
         event.prevent_default();

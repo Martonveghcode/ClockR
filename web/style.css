@@ -173,6 +173,14 @@ dialog .description-field .voice-auto {
   margin: 0;
 }
 
+#entry-form .entry-duration-field {
+  width: min(100%, 110px);
+}
+
+#entry-form .two-cols {
+  row-gap: 0;
+}
+
 .manual-entry-window > .sidebar,
 .manual-entry-window > .main,
 .manual-entry-window #entry-drag-handle {
@@ -197,7 +205,7 @@ dialog .description-field .voice-auto {
 @media (min-width: 420px) {
   .manual-entry-window #entry-form .two-cols {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    column-gap: 12px;
   }
 }
 
