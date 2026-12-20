@@ -2,6 +2,8 @@
 
 A local Windows time tracker with timers, manual entries, voice descriptions, project management, reports and CSV export.
 
+![ClockR time tracker screenshot](assets/clockr-screenshot.png)
+
 ## Install or update
 
 Extract the Windows release ZIP and run `powershell -ExecutionPolicy Bypass -File .\setup.ps1` to install the app and create desktop and Start-menu shortcuts. Add `-EnableStartup` to launch ClockR automatically at Windows sign-in.
