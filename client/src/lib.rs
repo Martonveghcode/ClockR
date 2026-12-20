@@ -1780,27 +1780,36 @@ pub fn start() {
         Ok(())
     });
     gloo_timers::callback::Interval::new(1000, || {
-        if UI.with_borrow(|u| {
-            u.running
-                .as_ref()
-                .is_some_and(|entry| entry.pending_stop_utc.is_none())
-        }) {
+        if !doc().hidden()
+            && UI.with_borrow(|u| {
+                u.running
+                    .as_ref()
+                    .is_some_and(|entry| entry.pending_stop_utc.is_none())
+            })
+        {
             update_elapsed_timer();
         }
     })
     .forget();
-    gloo_timers::callback::Interval::new(60000, || {
-        update_week_total();
-        update_elapsed_timer();
-        UI.with_borrow(|u| {
-            if u.page == "reports"
-                && !el("export-button")
-                    .unchecked_ref::<HtmlButtonElement>()
-                    .disabled()
-            {
-                render_reports(&u.state, &u.report_entries);
-            }
-        });
-    })
-    .forget();
+    gloo_timers::callback::Interval::new(60000, update_visible_time_displays).forget();
+    listen(doc().as_ref(), "visibilitychange", |_| {
+        update_visible_time_displays();
+    });
+}
+
+fn update_visible_time_displays() {
+    if doc().hidden() {
+        return;
+    }
+    update_week_total();
+    update_elapsed_timer();
+    UI.with_borrow(|u| {
+        if u.page == "reports"
+            && !el("export-button")
+                .unchecked_ref::<HtmlButtonElement>()
+                .disabled()
+        {
+            render_reports(&u.state, &u.report_entries);
+        }
+    });
 }

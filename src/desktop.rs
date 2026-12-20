@@ -216,7 +216,7 @@ mod windows {
     }
 
     struct ManualEntryWindow {
-        _webview: wry::WebView,
+        webview: wry::WebView,
         window: Window,
     }
 
@@ -263,10 +263,7 @@ mod windows {
                 .build(&window)?;
             window.set_visible(true);
             window.set_focus();
-            Ok(Self {
-                _webview: webview,
-                window,
-            })
+            Ok(Self { webview, window })
         }
     }
 
@@ -350,6 +347,7 @@ mod windows {
         )?);
         let mut webview = Some(create_view(&window, &url)?);
         let mut manual_entry: Option<ManualEntryWindow> = None;
+        let mut minimized = false;
         let mut animation: Option<(Bounds, Bounds, std::time::Instant)> = None;
         let mut close_at: Option<std::time::Instant> = None;
         event_loop.run(move |event, target, flow| {
@@ -364,6 +362,21 @@ mod windows {
                 Event::LoopDestroyed => {
                     drop(tray.take());
                     drop(server.take());
+                }
+                Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. }
+                    if window_id == window.id() && window.is_minimized() != minimized =>
+                {
+                    minimized = !minimized;
+                    if minimized {
+                        animation = None;
+                    }
+                    // WebView2 must be told explicitly when its parent is minimized.
+                    let editor_view = manual_entry.as_ref().map(|editor| &editor.webview);
+                    for view in webview.iter().chain(editor_view) {
+                        if let Err(error) = view.set_visible(!minimized) {
+                            eprintln!("Could not update ClockR WebView visibility: {error:#}");
+                        }
+                    }
                 }
                 Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
                     if window_id == window.id() && tray.as_ref().is_some_and(tray::Tray::ensure_icon) {
@@ -422,7 +435,7 @@ mod windows {
                             }
                             "/api/window/minimize" => window.set_minimized(true),
                             "/api/window/manual-entry/open" => {
-                                if webview.is_none() {
+                                if webview.is_none() || window.is_minimized() {
                                     show_window(&window, &mut webview, &url)?;
                                 }
                                 if let Some(editor) = &manual_entry {
