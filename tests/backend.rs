@@ -187,6 +187,73 @@ fn timer_lifecycle_is_atomic_and_validated() {
 }
 
 #[test]
+fn paused_timer_survives_reopen_and_saves_only_active_time() {
+    let dir = scratch();
+    let path = dir.path().join("db.sqlite3");
+    let mut con = db(&path);
+    let project = database::state(&con).unwrap().projects[0].id;
+    let id = database::mutate(&mut con, "POST", "/api/timer/start", &json!({})).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let payload = json!({"id": id});
+    let change = |con: &mut rusqlite::Connection, action| {
+        database::mutate(con, "POST", &format!("/api/timer/{action}"), &payload)
+    };
+    change(&mut con, "pause").unwrap();
+    assert!(change(&mut con, "pause").is_err());
+    assert!(change(&mut con, "start").is_err());
+    let paused = database::tracker_state(&con, None, 0)
+        .unwrap()
+        .running
+        .unwrap();
+    assert_eq!(paused.id, id);
+    assert!(paused.paused_utc.is_some());
+    assert!(paused.pending_stop_utc.is_none());
+    assert_eq!(paused.paused_seconds, 0);
+
+    // Simulate an hour of work followed by a ten-minute pause.
+    con.execute(
+        "UPDATE entries SET start_utc=strftime('%Y-%m-%dT%H:%M:%SZ','now','-70 minutes'),
+                            paused_utc=strftime('%Y-%m-%dT%H:%M:%SZ','now','-10 minutes')
+         WHERE id=?",
+        [id],
+    )
+    .unwrap();
+    drop(con);
+    let mut con = db(&path);
+    assert!(database::state(&con).unwrap().entries[0]
+        .paused_utc
+        .is_some());
+    change(&mut con, "resume").unwrap();
+    assert!(change(&mut con, "resume").is_err());
+    let resumed = database::state(&con).unwrap().entries.remove(0);
+    assert_eq!(resumed.id, id);
+    assert!(resumed.paused_utc.is_none());
+    assert!(resumed.paused_seconds >= 600);
+
+    change(&mut con, "pause").unwrap();
+    let paused = database::state(&con).unwrap().entries.remove(0);
+    change(&mut con, "prepare-stop").unwrap();
+    assert!(change(&mut con, "resume").is_err());
+    database::mutate(
+        &mut con,
+        "POST",
+        "/api/timer/stop",
+        &json!({"id": id, "description": "Finished task", "project_id": project}),
+    )
+    .unwrap();
+    let entries = database::state(&con).unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    let saved = &entries[0];
+    assert_eq!(saved.id, id);
+    assert_eq!(saved.description, "Finished task");
+    assert_eq!(saved.end_utc, paused.paused_utc);
+    assert_eq!(saved.paused_seconds, resumed.paused_seconds);
+    assert!(saved.paused_utc.is_none());
+    assert!(saved.pending_stop_utc.is_none());
+}
+
+#[test]
 fn legacy_data_and_hidden_billing_survive_edits() {
     let dir = scratch();
     let path = dir.path().join("legacy.sqlite3");
@@ -201,6 +268,8 @@ fn legacy_data_and_hidden_billing_survive_edits() {
     assert_eq!(state.entries[0].id, 77);
     assert!(state.entries[0].end_utc.is_none());
     assert!(state.entries[0].pending_stop_utc.is_none());
+    assert!(state.entries[0].paused_utc.is_none());
+    assert_eq!(state.entries[0].paused_seconds, 0);
     database::mutate(
         &mut con,
         "PUT",

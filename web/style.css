@@ -362,7 +362,62 @@ dialog .description-field .voice-auto {
   cursor: progress;
 }
 
+.timer-buttons {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+}
+
+#timer-button.running,
+#timer-pause {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0;
+}
+
+#timer-button.running::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: white;
+}
+
+#timer-pause::before {
+  content: "";
+  width: 10px;
+  height: 12px;
+  border-inline: 3px solid white;
+  box-sizing: border-box;
+}
+
+#timer-pause.paused::before {
+  width: 9px;
+  height: 12px;
+  border: 0;
+  background: white;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transform: translateX(1px);
+}
+
 @media (max-width: 600px) {
+  .timer-controls {
+    grid-template-columns: minmax(60px, 1fr) 79px auto;
+  }
+
+  #timer-button.running,
+  #timer-pause {
+    width: 32px;
+    height: 32px;
+    min-height: 32px;
+  }
+
   #timer-button.pending::before {
     content: "✓";
     display: grid;

@@ -19,6 +19,10 @@ pub struct Entry {
     pub end_utc: Option<String>,
     #[serde(default)]
     pub pending_stop_utc: Option<String>,
+    #[serde(default)]
+    pub paused_utc: Option<String>,
+    #[serde(default)]
+    pub paused_seconds: i64,
     pub billable: i64,
     pub created_utc: String,
     pub project_name: Option<String>,

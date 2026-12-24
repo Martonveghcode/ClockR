@@ -4,6 +4,8 @@ A local Windows time tracker with timers, manual entries, voice descriptions, pr
 
 ![ClockR time tracker screenshot](assets/clockr-screenshot.png)
 
+While a timer is running, click **Pause** next to **Stop** to freeze the elapsed time. Click **Resume** to continue the same entry, or click **Stop** to open **Save time** and add a description. Paused time is excluded from the saved duration.
+
 ## Install or update
 
 Extract the Windows release ZIP and run `powershell -ExecutionPolicy Bypass -File .\setup.ps1` to install the app and create desktop and Start-menu shortcuts. Add `-EnableStartup` to launch ClockR automatically at Windows sign-in.

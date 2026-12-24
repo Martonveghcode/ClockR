@@ -68,6 +68,17 @@ pub fn open(path: &Path) -> Result<Connection> {
         if !has_pending_stop {
             tx.execute("ALTER TABLE entries ADD COLUMN pending_stop_utc TEXT", [])?;
         }
+        let has_paused_utc: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='paused_utc')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_paused_utc {
+            tx.execute_batch(
+                "ALTER TABLE entries ADD COLUMN paused_utc TEXT;
+                 ALTER TABLE entries ADD COLUMN paused_seconds INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
         let has_website_prefixes: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('auto_tracking_groups') WHERE name='website_prefixes')",
             [],
@@ -191,7 +202,7 @@ fn query_entries_with_limit(
 ) -> Result<Vec<Entry>> {
     let sql = format!(
         "SELECT e.id,e.description,e.project_id,e.start_utc,e.end_utc,e.billable,e.created_utc,
-                p.name,p.color,e.pending_stop_utc
+                p.name,p.color,e.pending_stop_utc,e.paused_utc,e.paused_seconds
          FROM entries e LEFT JOIN projects p ON p.id=e.project_id
          {filter} ORDER BY e.start_utc DESC,e.id DESC {limit}"
     );
@@ -208,6 +219,8 @@ fn query_entries_with_limit(
             project_name: r.get(7)?,
             project_color: r.get(8)?,
             pending_stop_utc: r.get(9)?,
+            paused_utc: r.get(10)?,
+            paused_seconds: r.get(11)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -269,21 +282,47 @@ pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Resu
             tx.execute("INSERT INTO entries(description,project_id,start_utc,billable,created_utc) VALUES(?,?,?,?,?)", params![desc,pid,time,flag(&p["billable"]),time])?;
             json!({"id":tx.last_insert_rowid()})
         }
+        ("POST", "/api/timer/pause" | "/api/timer/resume") => {
+            let id = p["id"].as_i64().context("Invalid timer")?;
+            if auto_tracking::active_entry(&tx)? == Some(id) {
+                bail!("Use Stop auto tracking for this timer");
+            }
+            let changed = if path == "/api/timer/pause" {
+                tx.execute(
+                    "UPDATE entries SET paused_utc=MAX(start_utc,?)
+                     WHERE id=? AND end_utc IS NULL AND pending_stop_utc IS NULL AND paused_utc IS NULL",
+                    params![now(), id],
+                )?
+            } else {
+                tx.execute(
+                    "UPDATE entries SET paused_seconds=paused_seconds+MAX(0,unixepoch(?)-unixepoch(paused_utc)),
+                                        paused_utc=NULL
+                     WHERE id=? AND end_utc IS NULL AND pending_stop_utc IS NULL AND paused_utc IS NOT NULL",
+                    params![now(), id],
+                )?
+            };
+            if changed == 0 {
+                bail!("The timer state has changed");
+            }
+            json!({"ok":true})
+        }
         ("POST", "/api/timer/prepare-stop" | "/api/timer/stop") => {
             struct ActiveTimer {
                 id: i64,
                 description: String,
                 project_id: Option<i64>,
                 pending_stop: Option<String>,
+                paused: Option<String>,
             }
             let active = tx.query_row(
-                "SELECT id,description,project_id,pending_stop_utc FROM entries WHERE end_utc IS NULL",
+                "SELECT id,description,project_id,pending_stop_utc,paused_utc FROM entries WHERE end_utc IS NULL",
                 [],
                 |row| Ok(ActiveTimer {
                     id: row.get(0)?,
                     description: row.get(1)?,
                     project_id: row.get(2)?,
                     pending_stop: row.get(3)?,
+                    paused: row.get(4)?,
                 }),
             ).optional()?.context("This timer is no longer active")?;
             if p.get("id").is_some_and(|id| id.as_i64() != Some(active.id)) {
@@ -301,16 +340,16 @@ pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Resu
                 Some(value) => project_id(&tx, value)?,
                 None => active.project_id,
             };
+            let end = active.pending_stop.or(active.paused).unwrap_or_else(now);
             if path == "/api/timer/prepare-stop" {
                 tx.execute(
-                    "UPDATE entries SET pending_stop_utc=?,description=?,project_id=? WHERE id=? AND pending_stop_utc IS NULL",
-                    params![now(), desc, pid, active.id],
+                    "UPDATE entries SET pending_stop_utc=?,paused_utc=NULL,description=?,project_id=? WHERE id=? AND pending_stop_utc IS NULL",
+                    params![end, desc, pid, active.id],
                 )?;
             } else {
                 let pid = pid.context("Choose a project before saving the timer")?;
-                let end = active.pending_stop.unwrap_or_else(now);
                 tx.execute(
-                    "UPDATE entries SET end_utc=?,pending_stop_utc=NULL,description=?,project_id=? WHERE id=?",
+                    "UPDATE entries SET end_utc=?,pending_stop_utc=NULL,paused_utc=NULL,description=?,project_id=? WHERE id=?",
                     params![end, desc, pid, active.id],
                 )?;
                 voice::attach(&tx, p, &voice::scope(Some(active.id)), active.id)?;
@@ -412,7 +451,18 @@ pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Resu
                     bail!("Choose a project before saving the timer");
                 }
                 let bill = p.get("billable").map(flag).unwrap_or(old.4);
-                tx.execute("UPDATE entries SET description=?,project_id=?,start_utc=?,end_utc=?,billable=? WHERE id=?",params![desc,pid,start,end,bill,id])?;
+                let replace_duration = p["replace_duration"].as_bool().unwrap_or(false);
+                tx.execute(
+                    "UPDATE entries SET description=?1,project_id=?2,start_utc=?3,end_utc=?4,billable=?5,
+                         paused_seconds=CASE
+                             WHEN ?4 IS NULL THEN paused_seconds
+                             WHEN ?6 THEN 0
+                             ELSE paused_seconds+COALESCE(MAX(0,unixepoch(?4)-unixepoch(paused_utc)),0)
+                         END,
+                         paused_utc=CASE WHEN ?4 IS NULL THEN paused_utc END
+                     WHERE id=?7",
+                    params![desc, pid, start, end, bill, replace_duration, id],
+                )?;
             }
             json!({"ok":true})
         }

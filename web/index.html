@@ -36,7 +36,14 @@
       <div class="page-heading"><h1>Time Tracker</h1><button class="secondary" id="manual-button">＋ Add time manually</button></div>
       <div class="timer-card">
         <input id="timer-description" type="text" maxlength="500" placeholder="What are you working on?" aria-label="Activity description">
-        <div class="timer-controls"><select id="timer-project" class="project-select" aria-label="Project"><option value="">＋ Project</option></select><div id="timer-display">00:00:00</div><button id="timer-button" class="primary">START</button></div>
+        <div class="timer-controls">
+          <select id="timer-project" class="project-select" aria-label="Project"><option value="">＋ Project</option></select>
+          <div id="timer-display">00:00:00</div>
+          <div class="timer-buttons">
+            <button type="button" id="timer-button" class="primary">START</button>
+            <button type="button" id="timer-pause" class="primary hidden" aria-label="Pause timer" title="Pause timer"></button>
+          </div>
+        </div>
       </div>
       <p id="auto-timer-indicator" class="auto-timer-indicator hidden" role="status">Auto tracking</p>
       <div class="week-summary"><span>This week total</span><strong id="week-total">00:00:00</strong></div>

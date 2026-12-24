@@ -192,15 +192,17 @@ fn long_date(s: &str) -> String {
     }
 }
 fn seconds(e: &Entry) -> i64 {
-    ((e.end_utc
+    let elapsed = ((e
+        .end_utc
         .as_deref()
         .or(e.pending_stop_utc.as_deref())
+        .or(e.paused_utc.as_deref())
         .map(|s| date(s).get_time())
         .unwrap_or_else(Date::now)
         - date(&e.start_utc).get_time())
         / 1000.0)
-        .round()
-        .max(0.0) as i64
+        .round() as i64;
+    (elapsed - e.paused_seconds).max(0)
 }
 fn project(state: &State, id: Option<i64>) -> Option<&Project> {
     state.projects.iter().find(|p| Some(p.id) == id)
@@ -420,6 +422,17 @@ fn update_timer_controls() {
         let pending = running.is_some_and(|entry| entry.pending_stop_utc.is_some());
         let automatic = u.state.active_auto_entry.is_some();
         let b = el("timer-button");
+        let pause = el("timer-pause");
+        let paused = running.is_some_and(|entry| entry.paused_utc.is_some());
+        let pause_label = if paused {
+            "Resume timer"
+        } else {
+            "Pause timer"
+        };
+        class(&pause, "hidden", running.is_none() || pending || automatic);
+        class(&pause, "paused", paused);
+        let _ = pause.set_attribute("aria-label", pause_label);
+        let _ = pause.set_attribute("title", pause_label);
         let (caption, label) = match (running.is_some(), pending) {
             (_, true) => ("SAVE", "Finish saving timer"),
             (true, false) if automatic => ("STOP", "Stop auto tracking"),
@@ -568,7 +581,12 @@ fn render_entries(s: &State, has_older: bool) {
                     .end_utc
                     .as_deref()
                     .map(time)
-                    .unwrap_or_else(|| "Now".into()),
+                    .unwrap_or_else(|| if e.paused_utc.is_some() {
+                        "Paused"
+                    } else {
+                        "Now"
+                    }
+                    .into()),
                 running = if e.end_utc.is_none() {
                     "data-running-id"
                 } else {
@@ -894,6 +912,9 @@ async fn save_entry_form() -> Result<(), String> {
     if editing.is_none() || UI.with_borrow(|u| u.entry_description != description) {
         payload["description"] = json!(description);
     }
+    if editing.is_some() && !minutes.is_empty() {
+        payload["replace_duration"] = json!(true);
+    }
     if let Some(id) = voice::clip_for_save(voice::Form::Entry).await? {
         payload["voice_id"] = json!(id);
     }
@@ -1080,7 +1101,14 @@ fn export_csv() -> Result<(), JsValue> {
                 e.end_utc
                     .as_deref()
                     .map(|s| local_input(&date(s)))
-                    .unwrap_or_else(|| "Running".into()),
+                    .unwrap_or_else(|| {
+                        if e.paused_utc.is_some() {
+                            "Paused"
+                        } else {
+                            "Running"
+                        }
+                        .into()
+                    }),
                 format!("{:.3}", seconds(e) as f64 / 3600.0),
             ]);
         }
@@ -1269,7 +1297,7 @@ fn timer_clicked() {
     }
     let mut details = timer_details();
     UI.with_borrow_mut(|u| u.edit += 1);
-    disabled("timer-button", true);
+    disable_timer_buttons(true);
     task(async move {
         let path = if let Some(entry) = &running {
             details["id"] = json!(entry.id);
@@ -1282,11 +1310,42 @@ fn timer_clicked() {
             "/api/timer/start"
         };
         let result = save(path, "POST", details).await;
-        disabled("timer-button", false);
+        disable_timer_buttons(false);
         if result.is_err() {
             let _ = refresh().await;
         } else if running.is_some() && !automatic {
             open_finish_timer();
+        }
+        result
+    });
+}
+
+fn disable_timer_buttons(disable: bool) {
+    disabled("timer-button", disable);
+    disabled("timer-pause", disable);
+}
+
+fn toggle_timer_pause() {
+    let running = UI.with_borrow(|u| {
+        u.running
+            .as_ref()
+            .filter(|entry| {
+                entry.pending_stop_utc.is_none() && u.state.active_auto_entry != Some(entry.id)
+            })
+            .map(|entry| (entry.id, entry.paused_utc.is_some()))
+    });
+    let Some((id, paused)) = running else { return };
+    let path = if paused {
+        "/api/timer/resume"
+    } else {
+        "/api/timer/pause"
+    };
+    disable_timer_buttons(true);
+    task(async move {
+        let result = save(path, "POST", json!({"id": id})).await;
+        disable_timer_buttons(false);
+        if result.is_err() {
+            let _ = refresh().await;
         }
         result
     });
@@ -1387,6 +1446,7 @@ fn click(event: Event) {
     let id = button.id();
     match id.as_str() {
         "timer-button" => timer_clicked(),
+        "timer-pause" => toggle_timer_pause(),
         "finish-delete" => {
             text("finish-delete-error", "");
             show_finish_delete_confirmation(true);
@@ -1782,9 +1842,9 @@ pub fn start() {
     gloo_timers::callback::Interval::new(1000, || {
         if !doc().hidden()
             && UI.with_borrow(|u| {
-                u.running
-                    .as_ref()
-                    .is_some_and(|entry| entry.pending_stop_utc.is_none())
+                u.running.as_ref().is_some_and(|entry| {
+                    entry.pending_stop_utc.is_none() && entry.paused_utc.is_none()
+                })
             })
         {
             update_elapsed_timer();
