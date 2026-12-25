@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::{path::Path, sync::mpsc, thread, time::Instant};
 
 #[cfg(windows)]
-mod opera;
+mod browser;
 mod website;
 #[cfg(any(windows, test))]
 use website::{WebsiteActivity, WebsitePrefix};
@@ -312,7 +312,11 @@ mod tests {
         assert_eq!(sample(&mut con, 10, "https://example.com/Projects/1"), None);
         let first = sample(&mut con, 20, "https://example.com/projects/1").unwrap();
         assert_eq!(
-            sample(&mut con, 30, "https://example.com/projects/2"),
+            sample(
+                &mut con,
+                30,
+                "https://example.com/projects/2?view=weekly#summary"
+            ),
             Some(first)
         );
         mutate(
@@ -768,7 +772,7 @@ impl Drop for Worker {
 }
 
 #[cfg(windows)]
-fn poll(con: &mut Connection, browser: &mut Option<opera::Probe>) -> Result<()> {
+fn poll(con: &mut Connection, browser: &mut Option<browser::Probe>) -> Result<()> {
     let has_websites: bool = con.query_row(
         "SELECT EXISTS(SELECT 1 FROM auto_tracking_groups g JOIN projects p ON p.id=g.project_id
          WHERE p.archived=0 AND g.website_prefixes<>'[]')",
@@ -777,13 +781,13 @@ fn poll(con: &mut Connection, browser: &mut Option<opera::Probe>) -> Result<()> 
     )?;
     let website = if has_websites {
         if browser.is_none() {
-            *browser = opera::Probe::start()
-                .inspect_err(|error| eprintln!("Could not start Opera website tracking: {error}"))
+            *browser = browser::Probe::start()
+                .inspect_err(|error| eprintln!("Could not start website tracking: {error}"))
                 .ok();
         }
         browser
             .as_ref()
-            .map_or(WebsiteActivity::Unobserved, opera::Probe::sample)
+            .map_or(WebsiteActivity::Unobserved, browser::Probe::sample)
     } else {
         *browser = None;
         WebsiteActivity::Unobserved

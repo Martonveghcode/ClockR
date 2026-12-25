@@ -34,11 +34,11 @@ Drag the empty space in the app header to move the window. Drag an edge to resiz
 
 ## Auto tracking
 
-In expanded view, open **Auto tracking** below **Projects** and add a group. Choose a project and enter executable names, Opera GX website prefixes, or both, one per line. A group matches when any rule matches. The group name becomes the time entry description.
+In expanded view, open **Auto tracking** below **Projects** and add a group. Choose a project and enter executable names, website prefixes, or both, one per line. A group matches when any rule matches. The group name becomes the time entry description.
 
 ClockR checks every 10 seconds, including in the tray. Executable rules match the full file name, ignoring case, and include background processes in the same Windows session. List each executable you want to track on its own line. The automatic timer ends when a check finds none of the group's executables running and no website rule is keeping it active.
 
-Enter a domain such as `example.com` to track that host or a prefix such as `example.com/projects/` to track URLs beginning with that path. Website rules check the selected tab while Opera GX is in the foreground. Brief gaps while a page loads or another window takes focus can stay part of the same website timer. After 30 seconds without a confirmed match, the timer ends at the last confirmed check. Switching to a confirmed nonmatching page ends the website match at that check.
+Enter a domain such as `example.com` to track that host or a prefix such as `example.com/projects/` to track URLs beginning with that path, including any query string or fragment appended to it. Website rules check the selected tab while Opera GX or Zen is in the foreground. Brief gaps while a page loads or another window takes focus can stay part of the same website timer. After 30 seconds without a confirmed match, the timer ends at the last confirmed check. Switching to a confirmed nonmatching page ends the website match at that check.
 
 When several groups match, the current automatic timer continues. If no group is tracking, the first matching group starts. Manual timers take priority. Stopping an automatic timer pauses its group until the matching activity clears.
 

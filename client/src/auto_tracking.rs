@@ -9,7 +9,7 @@ pub(super) fn render(state: &State) {
     if !state.auto_tracking_supported {
         text(
             "auto-tracking-help",
-            "Auto tracking for apps and Opera GX websites requires Windows.",
+            "Auto tracking for apps and websites requires Windows.",
         );
         return;
     }
@@ -32,7 +32,7 @@ pub(super) fn render(state: &State) {
         );
         for (label, rules) in [
             ("Apps", &group.executables),
-            ("Opera GX", &group.website_prefixes),
+            ("Websites", &group.website_prefixes),
         ] {
             if !rules.is_empty() {
                 let _ = write!(rows, "<p>{}: {}</p>", label, esc(&rules.join(", ")));
@@ -46,7 +46,7 @@ pub(super) fn render(state: &State) {
     html(
         "auto-groups",
         if rows.is_empty() {
-            "<div class=\"empty\">Add a group to track apps or Opera GX websites under a project.</div>"
+            "<div class=\"empty\">Add a group to track apps or websites under a project.</div>"
         } else {
             &rows
         },

@@ -22,7 +22,9 @@ use windows::{
         UI::Accessibility::{
             CUIAutomation8, IAccessible, IUIAutomation2, IUIAutomationCondition,
             IUIAutomationValuePattern, ObjectFromLresult, TreeScope_Descendants,
-            UIA_ClassNamePropertyId, UIA_ValuePatternId, ROLE_SYSTEM_DOCUMENT,
+            UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+            UIA_DocumentControlTypeId, UIA_IsOffscreenPropertyId, UIA_ValuePatternId,
+            ROLE_SYSTEM_DOCUMENT,
         },
     },
 };
@@ -47,7 +49,7 @@ impl Probe {
     pub(super) fn start() -> std::io::Result<Self> {
         let (request, requests) = mpsc::sync_channel::<(Instant, mpsc::Sender<WebsiteActivity>)>(1);
         thread::Builder::new()
-            .name("opera-website-tracking".into())
+            .name("browser-website-tracking".into())
             .spawn(move || {
                 let mut browser = Browser::default();
                 while let Ok((deadline, reply)) = requests.recv() {
@@ -78,10 +80,16 @@ impl Probe {
 
 #[derive(Default)]
 struct Browser {
-    process: Option<(u32, bool)>,
+    process: Option<(u32, Option<BrowserKind>)>,
     last_window: Option<HWND>,
-    address_bar: Option<AddressBar>,
+    automation: Option<BrowserAutomation>,
     com: Option<Com>,
+}
+
+#[derive(Clone, Copy)]
+enum BrowserKind {
+    OperaGx,
+    Zen,
 }
 
 impl Browser {
@@ -93,30 +101,32 @@ impl Browser {
 
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        let is_gx = match self.process {
-            Some((last_pid, is_gx)) if last_pid == pid => is_gx,
+        let kind = match self.process {
+            Some((last_pid, kind)) if last_pid == pid => kind,
             _ => {
-                let is_gx = pid != std::process::id() && is_opera_gx(pid);
-                self.process = Some((pid, is_gx));
-                is_gx
+                let kind = browser_kind(pid);
+                self.process = Some((pid, kind));
+                kind
             }
         };
-        if !is_gx {
+        let Some(kind) = kind else {
             return self.outside_browser();
-        }
+        };
         self.last_window = Some(hwnd);
         if self.com.is_none() {
             self.com = Com::new().ok();
         }
         if self.com.is_some() {
-            if self.address_bar.is_none() {
-                self.address_bar = AddressBar::new().ok();
+            if self.automation.is_none() {
+                self.automation = BrowserAutomation::new().ok();
             }
-            let url = self
-                .address_bar
-                .as_ref()
-                .and_then(|bar| bar.url(hwnd))
-                .or_else(|| selected_document_url(hwnd));
+            let automation = self.automation.as_ref();
+            let url = match kind {
+                BrowserKind::OperaGx => automation
+                    .and_then(|automation| automation.opera_address(hwnd))
+                    .or_else(|| opera_document_url(hwnd)),
+                BrowserKind::Zen => automation.and_then(|automation| automation.zen_document(hwnd)),
+            };
             if let Some(url) = url {
                 if unsafe { GetForegroundWindow() } == hwnd {
                     return WebsiteActivity::document(&url);
@@ -139,12 +149,15 @@ impl Browser {
     }
 }
 
-fn is_opera_gx(pid: u32) -> bool {
+fn browser_kind(pid: u32) -> Option<BrowserKind> {
+    if pid == std::process::id() {
+        return None;
+    }
     let mut path = vec![0u16; 32768];
     let mut length = path.len() as u32;
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
-        return false;
+        return None;
     }
     let found = unsafe {
         let found = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length);
@@ -152,17 +165,22 @@ fn is_opera_gx(pid: u32) -> bool {
         found
     };
     if found == 0 {
-        return false;
+        return None;
     }
     path.truncate(length as usize);
     let name = OsString::from_wide(&path);
-    if !Path::new(&name)
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("opera.exe"))
-    {
-        return false;
+    let executable = Path::new(&name).file_name()?;
+    if executable.eq_ignore_ascii_case("zen.exe") {
+        return Some(BrowserKind::Zen);
+    }
+    if !executable.eq_ignore_ascii_case("opera.exe") {
+        return None;
     }
     path.push(0);
+    is_opera_gx(&path).then_some(BrowserKind::OperaGx)
+}
+
+fn is_opera_gx(path: &[u16]) -> bool {
     let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), ptr::null_mut()) };
     if size == 0 {
         return false;
@@ -208,13 +226,15 @@ impl Drop for Com {
     }
 }
 
-struct AddressBar {
+struct BrowserAutomation {
     automation: IUIAutomation2,
-    toolbar: IUIAutomationCondition,
-    field: IUIAutomationCondition,
+    opera_toolbar: IUIAutomationCondition,
+    opera_field: IUIAutomationCondition,
+    zen_tab_panels: IUIAutomationCondition,
+    visible_document: IUIAutomationCondition,
 }
 
-impl AddressBar {
+impl BrowserAutomation {
     fn new() -> windows::core::Result<Self> {
         unsafe {
             let automation: IUIAutomation2 =
@@ -227,22 +247,35 @@ impl AddressBar {
                     &VARIANT::from(BSTR::from(name)),
                 )
             };
+            let document = automation.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_DocumentControlTypeId.0),
+            )?;
+            let visible = automation
+                .CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false))?;
             Ok(Self {
-                toolbar: class("ToolbarViewGx")?,
-                field: class("AddressTextfieldView")?,
+                opera_toolbar: class("ToolbarViewGx")?,
+                opera_field: class("AddressTextfieldView")?,
+                zen_tab_panels: automation.CreatePropertyCondition(
+                    UIA_AutomationIdPropertyId,
+                    &VARIANT::from(BSTR::from("tabbrowser-tabpanels")),
+                )?,
+                visible_document: automation.CreateAndCondition(&document, &visible)?,
                 automation,
             })
         }
     }
 
-    fn url(&self, window: HWND) -> Option<String> {
+    fn opera_address(&self, window: HWND) -> Option<String> {
         unsafe {
             // Scope the lookup to the browser toolbar. Page inputs also expose Value patterns.
             let window = self.automation.ElementFromHandle(ComWindow(window)).ok()?;
             let toolbar = window
-                .FindFirst(TreeScope_Descendants, &self.toolbar)
+                .FindFirst(TreeScope_Descendants, &self.opera_toolbar)
                 .ok()?;
-            let field = toolbar.FindFirst(TreeScope_Descendants, &self.field).ok()?;
+            let field = toolbar
+                .FindFirst(TreeScope_Descendants, &self.opera_field)
+                .ok()?;
             // When the field is being edited, fall back to the renderer's committed URL.
             if field.CurrentHasKeyboardFocus().ok()?.as_bool()
                 || field.CurrentIsOffscreen().ok()?.as_bool()
@@ -255,6 +288,23 @@ impl AddressBar {
             (!field.CurrentHasKeyboardFocus().ok()?.as_bool()).then(|| url.to_string())
         }
     }
+
+    fn zen_document(&self, window: HWND) -> Option<String> {
+        unsafe {
+            // In Zen, background tabs are offscreen within the tab panels.
+            // The visible page document exposes its committed URL as a Value.
+            let window = self.automation.ElementFromHandle(ComWindow(window)).ok()?;
+            let panels = window
+                .FindFirst(TreeScope_Descendants, &self.zen_tab_panels)
+                .ok()?;
+            let document = panels
+                .FindFirst(TreeScope_Descendants, &self.visible_document)
+                .ok()?;
+            let value: IUIAutomationValuePattern =
+                document.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+            Some(value.CurrentValue().ok()?.to_string())
+        }
+    }
 }
 
 #[derive(Default)]
@@ -263,7 +313,7 @@ struct Renderers {
     visible: Vec<(i64, HWND)>,
 }
 
-fn selected_document_url(window: HWND) -> Option<String> {
+fn opera_document_url(window: HWND) -> Option<String> {
     let mut renderers = Renderers::default();
     unsafe {
         if GetWindowRect(window, &mut renderers.window) == 0 {
