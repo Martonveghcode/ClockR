@@ -382,8 +382,16 @@ dialog .description-field .voice-auto {
   font-size: 0;
 }
 
+#timer-button.running {
+  position: relative;
+}
+
 #timer-button.running::before {
   content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   width: 9px;
   height: 9px;
   background: white;
