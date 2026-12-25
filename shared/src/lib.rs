@@ -46,6 +46,16 @@ pub struct State {
     pub voice_auto_record: bool,
     #[serde(default)]
     pub voice_jobs: Vec<VoiceJob>,
+    #[serde(default)]
+    pub work_queue: Vec<WorkBlock>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WorkBlock {
+    pub id: i64,
+    pub project_id: i64,
+    pub minutes: u32,
+    pub entry_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

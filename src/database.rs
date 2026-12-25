@@ -37,6 +37,12 @@ pub fn open(path: &Path) -> Result<Connection> {
             created_utc TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS idx_entries_start ON entries(start_utc DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_one_running ON entries((1)) WHERE end_utc IS NULL;
+        CREATE TABLE IF NOT EXISTS work_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+            entry_id INTEGER REFERENCES entries(id) ON DELETE CASCADE);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_one_work_block ON work_queue((1)) WHERE entry_id IS NOT NULL;
         CREATE TABLE IF NOT EXISTS auto_tracking_groups (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL,
             project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -183,6 +189,7 @@ fn state_metadata(con: &Connection) -> Result<State> {
         voice_supported: cfg!(windows),
         voice_auto_record: voice::auto_record(con)?,
         voice_jobs,
+        work_queue: crate::work_queue::blocks(con)?,
     })
 }
 
@@ -262,8 +269,31 @@ fn color(v: &Value) -> Result<String> {
 }
 
 pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Result<Value> {
+    crate::work_queue::tick(con)?;
     let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let result = match (method, path) {
+        ("POST", "/api/work-queue") => {
+            let project = project_id(&tx, &p["project_id"])?.context("Choose a project")?;
+            let minutes = p["minutes"]
+                .as_u64()
+                .context("Enter a duration in whole minutes")?;
+            json!({"id":crate::work_queue::add(&tx, project, minutes)?})
+        }
+        ("POST", "/api/work-queue/start") => {
+            let id = p["id"].as_i64().context("Invalid work block")?;
+            crate::work_queue::start(&tx, id, &now())?;
+            json!({"ok":true})
+        }
+        ("POST", "/api/work-queue/stop") => {
+            let entry = p["id"].as_i64().context("Invalid work block")?;
+            crate::work_queue::stop(&tx, entry, &now())?;
+            json!({"ok":true})
+        }
+        ("DELETE", "/api/work-queue") => {
+            let id = p["id"].as_i64().context("Invalid work block")?;
+            crate::work_queue::remove(&tx, id)?;
+            json!({"ok":true})
+        }
         ("POST", "/api/timer/start") => {
             let desc = description(p)?;
             let pid = project_id(&tx, &p["project_id"])?;
@@ -330,6 +360,9 @@ pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Resu
             }
             if auto_tracking::active_entry(&tx)? == Some(active.id) {
                 bail!("Use Stop auto tracking for this timer");
+            }
+            if crate::work_queue::active(&tx)? == Some(active.id) {
+                bail!("Use Stop work block for this timer");
             }
             let desc = if p.get("description").is_some() {
                 description(p)?
@@ -415,6 +448,9 @@ pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Resu
             if auto_tracking::active_entry(&tx)? == Some(id) {
                 bail!("Stop auto tracking before editing this entry");
             }
+            if crate::work_queue::active(&tx)? == Some(id) {
+                bail!("Stop the work block before editing this entry");
+            }
             let old=tx.query_row("SELECT description,project_id,start_utc,end_utc,billable,pending_stop_utc FROM entries WHERE id=?",[id],|r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,i64>(4)?,r.get::<_,Option<String>>(5)?))).optional()?.context("Entry not found")?;
             if method == "DELETE" {
                 voice::discard(&tx, &voice::scope(Some(id)))?;
@@ -494,17 +530,24 @@ pub fn mutate(con: &mut Connection, method: &str, path: &str, p: &Value) -> Resu
             } else {
                 old.client
             };
+            let archived = p.get("archived").map(flag).unwrap_or(old.archived);
             tx.execute(
                 "UPDATE projects SET name=?,color=?,archived=?,billable=?,client=? WHERE id=?",
                 params![
                     name,
                     c,
-                    p.get("archived").map(flag).unwrap_or(old.archived),
+                    archived,
                     p.get("billable").map(flag).unwrap_or(old.billable),
                     client,
                     id
                 ],
             )?;
+            if archived != 0 {
+                tx.execute(
+                    "DELETE FROM work_queue WHERE project_id=? AND entry_id IS NULL",
+                    [id],
+                )?;
+            }
             json!({"ok":true})
         }
         _ => bail!("Not found"),

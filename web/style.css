@@ -369,6 +369,86 @@ dialog .description-field .voice-auto {
   gap: 5px;
 }
 
+.tracker-heading-actions,
+.work-queue-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#schedule-button {
+  font-size: 17px;
+  padding: 5px 11px;
+}
+
+#compact-schedule {
+  display: none;
+}
+
+#work-queue {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+}
+
+.work-queue-heading {
+  justify-content: space-between;
+}
+
+.work-queue-heading h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+#work-queue-items {
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 135px;
+  overflow: auto;
+}
+
+#work-queue-items li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 29px;
+  padding: 3px 4px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+#work-queue-items strong {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+#work-queue-items span,
+#work-queue-waiting {
+  color: #64727d;
+  font-size: 12px;
+}
+
+#work-queue-items .icon-button {
+  line-height: 1;
+}
+
+.queue-project-hidden {
+  visibility: hidden;
+}
+
+@media (max-width: 1050px) and (min-width: 601px) {
+  #work-queue {
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  #compact-schedule {
+    display: grid;
+  }
+}
+
 #timer-button.running,
 #timer-pause {
   display: grid;

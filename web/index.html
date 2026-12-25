@@ -26,6 +26,7 @@
       <div class="window-drag" title="Drag window" aria-hidden="true"></div>
       <div class="top-actions">
         <button class="toolbar-button" id="compact-manual" title="Add time manually" aria-label="Add time manually">＋</button>
+        <button class="toolbar-button" id="compact-schedule" title="Schedule work" aria-label="Schedule work">⇥</button>
         <a class="toolbar-button" id="browser-link" href="/" target="_blank" title="Open in browser" aria-label="Open in browser">↗</a>
         <button class="toolbar-button" id="window-mode" title="Expand window" aria-label="Expand window"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
         <button class="toolbar-button native-window-button" id="window-minimize" title="Minimize" aria-label="Minimize">−</button>
@@ -33,10 +34,15 @@
       </div>
     </header>
     <section class="content page" id="tracker-page">
-      <div class="page-heading"><h1>Time Tracker</h1><button class="secondary" id="manual-button">＋ Add time manually</button></div>
+      <div class="page-heading"><h1>Time Tracker</h1><div class="tracker-heading-actions"><button class="secondary" id="manual-button">＋ Add time manually</button><button class="secondary" id="schedule-button" title="Schedule work" aria-label="Schedule work">⇥</button></div></div>
       <div class="timer-card">
         <input id="timer-description" type="text" maxlength="500" placeholder="What are you working on?" aria-label="Activity description">
-        <div class="timer-controls">
+        <section id="work-queue" class="hidden" aria-labelledby="work-queue-title">
+          <div class="work-queue-heading"><h2 id="work-queue-title">Work queue</h2><button type="button" id="start-work-queue" class="primary">Start queue</button></div>
+          <ol id="work-queue-items"></ol>
+          <p id="work-queue-waiting" class="hidden">Finish the current timer to start the queue.</p>
+        </section>
+        <div class="timer-controls" id="timer-controls">
           <select id="timer-project" class="project-select" aria-label="Project"><option value="">＋ Project</option></select>
           <div id="timer-display">00:00:00</div>
           <div class="timer-buttons">
@@ -108,6 +114,18 @@
       </form>
     </section>
   </main>
+  <dialog id="work-block-dialog" aria-labelledby="work-block-title">
+    <form method="dialog" id="work-block-form">
+      <div class="dialog-head"><h2 id="work-block-title">Schedule work</h2><button type="button" class="icon-button close-dialog" aria-label="Close">×</button></div>
+      <label>Duration (minutes)
+        <input id="work-block-minutes" type="number" min="1" max="1440" step="1" inputmode="numeric" list="work-block-presets" value="15" required autofocus>
+        <datalist id="work-block-presets"><option value="15"><option value="30"><option value="60"></datalist>
+      </label>
+      <label>Project<select id="work-block-project" required></select></label>
+      <p class="form-error" id="work-block-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary close-dialog">Cancel</button><button type="submit" class="primary" id="add-work-block">Add to queue</button></div>
+    </form>
+  </dialog>
   <div class="window-edge edge-n" data-edge="n" aria-hidden="true"></div><div class="window-edge edge-s" data-edge="s" aria-hidden="true"></div><div class="window-edge edge-e" data-edge="e" aria-hidden="true"></div><div class="window-edge edge-w" data-edge="w" aria-hidden="true"></div><div class="window-edge edge-ne" data-edge="ne" aria-hidden="true"></div><div class="window-edge edge-nw" data-edge="nw" aria-hidden="true"></div><div class="window-edge edge-se" data-edge="se" aria-hidden="true"></div><div class="window-edge edge-sw" data-edge="sw" aria-hidden="true"></div>
   <dialog id="entry-dialog" aria-labelledby="entry-dialog-title">
     <form method="dialog" id="entry-form">

@@ -1,7 +1,7 @@
 use crate::{
     auto_tracking, database,
     desktop::{self, Bridge},
-    voice,
+    voice, work_queue,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -14,6 +14,7 @@ use std::{
         Arc,
     },
     thread,
+    time::{Duration, Instant},
 };
 use tiny_http::{Header, Request, Response, Server};
 
@@ -126,11 +127,21 @@ pub fn start(
     )?);
     let stopping = stop.clone();
     let worker = thread::spawn(move || {
+        let tick_interval = Duration::from_secs(1);
+        let mut next_tick = Instant::now();
         while !stopping.load(Ordering::Relaxed) {
-            let mut req = match server.recv() {
-                Ok(r) => r,
-                Err(_) => break,
-            };
+            if Instant::now() >= next_tick {
+                if let Err(error) = work_queue::tick(&mut con) {
+                    eprintln!("Could not advance the work queue: {error}");
+                }
+                next_tick = Instant::now() + tick_interval;
+            }
+            let mut req =
+                match server.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
             let path = req.url().split('?').next().unwrap_or("/").to_owned();
             let method = req.method().as_str().to_owned();
             let result = (|| -> Result<(u16, &str, Vec<u8>)> {
@@ -169,6 +180,7 @@ pub fn start(
                             json!(database::report_entries(&con, from.as_deref(), &before)?)
                         }
                         "/api/auto-tracking/active" => json!(auto_tracking::active_entry(&con)?),
+                        "/api/work-queue" => json!(work_queue::blocks(&con)?),
                         "/api/voice/jobs" => json!(voice::jobs(&con)?),
                         "/api/voice/provider" => json!(voice::provider(&con)?),
                         "/api/health" => {

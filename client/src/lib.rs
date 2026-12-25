@@ -17,6 +17,7 @@ use web_sys::{
 mod auto_tracking;
 mod settings;
 mod voice;
+mod work_queue;
 
 const OLDER_ENTRIES_PER_LOAD: u32 = 20;
 
@@ -295,9 +296,12 @@ fn apply_tracker(snapshot: TrackerState, older: u32) {
         has_older_entries,
     } = snapshot;
     UI.with_borrow_mut(|u| {
-        if state.active_auto_entry.is_some() && u.state.active_auto_entry.is_none() {
+        let managed = state.active_auto_entry.is_some() || work_queue::active(&state).is_some();
+        let was_managed =
+            u.state.active_auto_entry.is_some() || work_queue::active(&u.state).is_some();
+        if managed && !was_managed {
             u.timer_draft = Some((val("timer-description"), val("timer-project").parse().ok()));
-        } else if state.active_auto_entry.is_none() && u.state.active_auto_entry.is_some() {
+        } else if !managed && was_managed {
             if let Some((description, project)) = u.timer_draft.take() {
                 if running.is_none() {
                     set_val("timer-description", &description);
@@ -421,6 +425,7 @@ fn update_timer_controls() {
         let running = u.running.as_ref();
         let pending = running.is_some_and(|entry| entry.pending_stop_utc.is_some());
         let automatic = u.state.active_auto_entry.is_some();
+        let scheduled = work_queue::active(&u.state).is_some();
         let b = el("timer-button");
         let pause = el("timer-pause");
         let paused = running.is_some_and(|entry| entry.paused_utc.is_some());
@@ -436,6 +441,7 @@ fn update_timer_controls() {
         let (caption, label) = match (running.is_some(), pending) {
             (_, true) => ("SAVE", "Finish saving timer"),
             (true, false) if automatic => ("STOP", "Stop auto tracking"),
+            (true, false) if scheduled => ("STOP", "Stop work block"),
             (true, false) => ("STOP", "Stop timer"),
             (false, false) => ("START", "Start timer"),
         };
@@ -447,10 +453,10 @@ fn update_timer_controls() {
         let _ = b.set_attribute("title", label);
         el("timer-description")
             .unchecked_ref::<HtmlInputElement>()
-            .set_disabled(pending || automatic);
+            .set_disabled(pending || automatic || scheduled);
         el("timer-project")
             .unchecked_ref::<HtmlSelectElement>()
-            .set_disabled(pending || automatic);
+            .set_disabled(pending || automatic || scheduled);
     });
 }
 
@@ -483,10 +489,13 @@ fn update_week_total() {
 
 fn update_elapsed_timer() {
     UI.with_borrow(|u| {
+        let block = work_queue::active(&u.state);
         let elapsed = u.running.as_ref().map_or(0, seconds);
-        let display = hms(elapsed);
-        text("timer-display", &display);
+        let elapsed = block.map_or(elapsed, |block| elapsed.min(i64::from(block.minutes) * 60));
+        let timer = block.map_or(elapsed, |block| i64::from(block.minutes) * 60 - elapsed);
+        text("timer-display", &hms(timer));
         if u.running.is_some() {
+            let display = hms(elapsed);
             each("[data-running-id]", |node| {
                 node.set_text_content(Some(&display))
             });
@@ -757,6 +766,7 @@ fn render() {
         render_entries(&u.state, u.has_older_entries);
         render_projects(&u.state);
         auto_tracking::render(&u.state);
+        work_queue::render(&u.state, u.running.as_ref());
     });
     update_timer_controls();
     update_week_total();
@@ -1179,7 +1189,9 @@ async fn running_details() -> Result<(), String> {
         u.running
             .as_ref()
             .filter(|entry| {
-                entry.pending_stop_utc.is_none() && u.state.active_auto_entry != Some(entry.id)
+                entry.pending_stop_utc.is_none()
+                    && u.state.active_auto_entry != Some(entry.id)
+                    && work_queue::active(&u.state).is_none()
             })
             .map(|e| e.id)
     });
@@ -1286,8 +1298,13 @@ fn close_finish_form() {
 }
 
 fn timer_clicked() {
-    let (running, automatic) =
-        UI.with_borrow(|u| (u.running.clone(), u.state.active_auto_entry.is_some()));
+    let (running, automatic, scheduled) = UI.with_borrow(|u| {
+        (
+            u.running.clone(),
+            u.state.active_auto_entry.is_some(),
+            work_queue::active(&u.state).is_some(),
+        )
+    });
     if running
         .as_ref()
         .is_some_and(|entry| entry.pending_stop_utc.is_some())
@@ -1303,6 +1320,8 @@ fn timer_clicked() {
             details["id"] = json!(entry.id);
             if automatic {
                 "/api/auto-tracking/stop"
+            } else if scheduled {
+                "/api/work-queue/stop"
             } else {
                 "/api/timer/prepare-stop"
             }
@@ -1313,7 +1332,7 @@ fn timer_clicked() {
         disable_timer_buttons(false);
         if result.is_err() {
             let _ = refresh().await;
-        } else if running.is_some() && !automatic {
+        } else if running.is_some() && !automatic && !scheduled {
             open_finish_timer();
         }
         result
@@ -1447,6 +1466,8 @@ fn click(event: Event) {
     match id.as_str() {
         "timer-button" => timer_clicked(),
         "timer-pause" => toggle_timer_pause(),
+        "schedule-button" | "compact-schedule" => work_queue::open(),
+        "start-work-queue" => work_queue::start(),
         "finish-delete" => {
             text("finish-delete-error", "");
             show_finish_delete_confirmation(true);
@@ -1519,6 +1540,10 @@ fn click(event: Event) {
                     if let Some(id) = id {
                         voice::retry(id);
                     }
+                } else if action == "remove-work-block" {
+                    if let Some(id) = id {
+                        work_queue::remove(id);
+                    }
                 } else if action == "edit-auto-group" {
                     auto_tracking::open_group(id);
                 } else if action == "edit-project" {
@@ -1531,6 +1556,11 @@ fn click(event: Event) {
                     if action == "edit-entry" {
                         if UI.with_borrow(|u| u.state.active_auto_entry == Some(e.id)) {
                             toast("Stop auto tracking before editing this entry");
+                        } else if UI.with_borrow(|u| {
+                            work_queue::active(&u.state).and_then(|block| block.entry_id)
+                                == Some(e.id)
+                        }) {
+                            toast("Stop the work block before editing this entry");
                         } else {
                             open_entry(Some(e));
                         }
@@ -1576,6 +1606,11 @@ fn submit(event: Event) {
     if id == "entry-form" {
         event.prevent_default();
         submit_entry_form();
+        return;
+    }
+    if id == "work-block-form" {
+        event.prevent_default();
+        work_queue::add();
         return;
     }
     if id == "auto-group-form" {
@@ -1834,6 +1869,7 @@ pub fn start() {
         refresh().await?;
         open_finish_timer();
         voice::watch();
+        work_queue::watch();
         if UI.with_borrow(|u| u.state.auto_tracking_supported) {
             auto_tracking::watch();
         }
