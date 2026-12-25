@@ -4,6 +4,7 @@ use clockify_model::{TranscriptionProvider, WhisperCompute, WhisperLanguage};
 use rusqlite::{Connection, OptionalExtension};
 use std::{
     env,
+    ffi::OsStr,
     io::{self, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -136,9 +137,47 @@ fn transcribe(provider: &TranscriptionProvider, audio: &[u8], stop: &AtomicBool)
     } else {
         provider.ffmpeg_path.clone().into()
     };
-    let mut ffmpeg = Command::new(executable);
-    let mut child = ffmpeg
-        .current_dir(model.parent().context("Invalid Whisper model directory")?)
+    let directory = model.parent().context("Invalid Whisper model directory")?;
+    let decode = |filter: &str| run_filter(&executable, directory, filter, audio, stop);
+    let mut transcript = decode(&filter)?;
+    if transcript.is_none() && language == "auto" && short_audible_clip(audio) {
+        // A short clip can decode differently with a little room before its first sample.
+        transcript = decode(&format!("adelay=350:all=1,{filter}"))?;
+    }
+    transcript.context("Whisper could not detect speech. Record again or type the description.")
+}
+
+fn short_audible_clip(wav: &[u8]) -> bool {
+    // The recorder writes mono 16-bit PCM with a 44-byte WAV header.
+    let Some(header) = wav.get(..44) else {
+        return false;
+    };
+    if &header[8..24] != b"WAVEfmt \x10\0\0\0\x01\0\x01\0" || &header[32..40] != b"\x02\0\x10\0data"
+    {
+        return false;
+    }
+    let sample_rate = u32::from_le_bytes(header[24..28].try_into().unwrap()) as usize;
+    let samples = wav[44..].chunks_exact(2);
+    let count = samples.len();
+    if count == 0 || count > sample_rate.saturating_mul(3) {
+        return false;
+    }
+    let energy: i64 = samples
+        .map(|pair| i64::from(i16::from_le_bytes([pair[0], pair[1]])).pow(2))
+        .sum();
+    // Avoid a second decode of near-silence. 32 counts RMS is about -60 dBFS.
+    energy >= 32 * 32 * count as i64
+}
+
+fn run_filter(
+    executable: &OsStr,
+    directory: &Path,
+    filter: &str,
+    audio: &[u8],
+    stop: &AtomicBool,
+) -> Result<Option<String>> {
+    let mut child = Command::new(executable)
+        .current_dir(directory)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -150,7 +189,7 @@ fn transcribe(provider: &TranscriptionProvider, audio: &[u8], stop: &AtomicBool)
             "-i",
             "pipe:0",
             "-af",
-            &filter,
+            filter,
             "-f",
             "null",
             "-",
@@ -196,7 +235,8 @@ fn transcribe(provider: &TranscriptionProvider, audio: &[u8], stop: &AtomicBool)
         .collect::<Vec<_>>()
         .join(" ");
     if transcript.is_empty() || transcript.starts_with('[') && transcript.ends_with(']') {
-        bail!("Whisper could not detect speech. Record again or type the description.");
+        Ok(None)
+    } else {
+        Ok(Some(transcript))
     }
-    Ok(transcript)
 }
